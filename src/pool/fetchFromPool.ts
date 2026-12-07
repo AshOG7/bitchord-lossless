@@ -82,6 +82,6 @@ export async function fetchFromPool(
   }
 
   throw new Error(
-    `All upstream candidates failed. Last error: ${lastError ? lastError.message : 'Unknown error'}`
+    `All upstream candidates failed. Last error: ${String(lastError ?? 'Unknown error')}`
   );
 }
