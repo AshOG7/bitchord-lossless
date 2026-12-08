@@ -25,6 +25,18 @@ test('BitChord protocol, two keyless MP3 catalogues and independent FLAC archive
     if (url.includes('api.freetouse.com/v3/music/tracks/'+freeId)) {
       return new Response(JSON.stringify({data:{id:freeId,title:'Sunrise',files:{mp3:'https://cdn.freetouse.com/audio.mp3'}}}),{status:200});
     }
+    if (url.includes('ashog7-bitchord-lossless.onrender.com/search')) {
+      return new Response(JSON.stringify({tracks:[
+        {id:'160148314053464064',title:'Monochrome Song',artist:'MC',duration:210,format:'flac'}
+      ]}),{status:200});
+    }
+    if (url.includes('ashog7-bitchord-lossless.onrender.com/stream/')) {
+      return new Response(JSON.stringify({
+        url:'https://tracks.monochrome.st/track/160148314053464064',
+        format:'flac',mimeType:'audio/flac',encrypted:false,
+        sampleRate:44100,bitDepth:16
+      }),{status:200});
+    }
     if (url.includes('archive.org/advancedsearch.php')) {
       return new Response(JSON.stringify({response:{docs:[{identifier:'indielive2026',title:'Indie Live',creator:'Artist C'}]}}),{status:200});
     }
@@ -64,6 +76,19 @@ test('BitChord protocol, two keyless MP3 catalogues and independent FLAC archive
     const archive = await actualFetch(base+'/stream/'+encodeURIComponent(archiveResults.tracks[0].id)).then(r=>r.json());
     assert.equal(archive.codec,'flac');
     assert.equal(archive.url,'https://archive.org/download/indielive2026/disc1/song-one.flac');
+    const monoSearch = await actualFetch(base+'/search?q=monochrome&source=monochrome').then(r=>r.json());
+    assert.equal(monoSearch.tracks.length,1);
+    assert.equal(monoSearch.tracks[0].id,'mo_160148314053464064');
+    const mono = await actualFetch(base+'/stream/mo_160148314053464064').then(r=>r.json());
+    assert.equal(mono.url,'https://tracks.monochrome.st/track/160148314053464064');
+    assert.equal(mono.format,'flac');
+    assert.equal('sampleRate' in mono,false);
+    assert.equal('bitDepth' in mono,false);
+    const mixed = await actualFetch(base+'/search?q=blend&source=mixed').then(r=>r.json());
+    assert.equal(mixed.tracks.length,3);
+    assert.ok(mixed.tracks.some(t=>t.id.startsWith('mo_')));
+    assert.equal((await actualFetch(base+'/manifest.json').then(r=>r.json())).settings[0].options.some(
+      o=>o.value==='monochrome'),true);
     assert.equal((await actualFetch(base+'/stream/bad-track')).status,404);
     assert.equal((await actualFetch(base+'/health').then(r=>r.json())).keyRequired,false);
     assert.equal(urlLog.some(u=>u.includes('muzo')),false);
