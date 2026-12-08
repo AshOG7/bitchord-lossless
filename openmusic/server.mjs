@@ -4,6 +4,9 @@ import { pathToFileURL } from 'node:url';
 const AUDIUS = 'https://api.audius.co/v1';
 const FREE = 'https://api.freetouse.com/v3';
 const ARCHIVE = 'https://archive.org';
+// The user's existing Monochrome add-on, not another music CDN.
+const MONOCHROME_ADDON = 'https://ashog7-bitchord-lossless.onrender.com';
+const ID_MONO = /^[A-Za-z0-9_-]{1,90}$/;
 const APP = 'AshOG7BitChord';
 const QUERY_LIMIT = 100;
 const cache = new Map();
@@ -141,6 +144,32 @@ async function fromArchive(query) {
   }));
   return results.flatMap(r => r.status === 'fulfilled' ? r.value : []).slice(0, 12);
 }
+async function fromMonochrome(query) {
+  // Optional bridge to the existing add-on; it retains its original upstream.
+  const result = await getJSON(MONOCHROME_ADDON + '/search?q=' +
+    encodeURIComponent(query), 6000);
+  const rows = Array.isArray(result?.tracks) ? result.tracks : [];
+  return rows.filter(t => t && ID_MONO.test(String(t.id || '')) && t.title)
+    .slice(0, 12).map(t => ({
+      id: 'mo_' + t.id,
+      ...metadata(t.title, t.artist, t.format === 'mp3' ? 'mp3' : 'flac',
+        seconds(t.duration), t.artworkURL)
+    }));
+}
+async function monochromeStream(id) {
+  const result = await getJSON(
+    MONOCHROME_ADDON + '/stream/' + encodeURIComponent(id), 7000);
+  // Do not relay audio bytes or fabricate sample rate / bit depth.
+  const url = httpsUrl(result?.url);
+  if (!url || result?.encrypted !== false || result?.manifest === 'dash') return null;
+  const format = result?.format === 'mp3' ? 'mp3' : 'flac';
+  return {
+    url, format, codec: format, container: format,
+    mimeType: format === 'mp3' ? 'audio/mpeg' : 'audio/flac',
+    quality: 'Source reported ' + format.toUpperCase(),
+    manifest: 'none', encrypted: false
+  };
+}
 function toStream(url, format) {
   return {
     url,
@@ -154,6 +183,9 @@ function toStream(url, format) {
   };
 }
 async function resolveStream(id) {
+  if (id.startsWith('mo_') && ID_MONO.test(id.slice(3))) {
+    return monochromeStream(id.slice(3));
+  }
   if (id.startsWith('au_') && ID_AUDIO.test(id.slice(3))) {
     return toStream(AUDIUS + '/tracks/' + encodeURIComponent(id.slice(3)) +
       '/stream?app_name=' + APP, 'mp3');
@@ -172,8 +204,8 @@ function manifest() {
   return {
     id: 'in.ashog7.keyless-music',
     name: 'AshOG7 Open Music',
-    version: '1.0.0',
-    description: 'No-key music search across Audius and Free To Use, plus optional Internet Archive FLAC. Track availability varies.',
+    version: '1.1.0',
+    description: 'No-key music sources with optional Monochrome bridge. Monochrome playback can still buffer and depends on a restricted upstream.',
     author: 'AshOG7',
     contentType: 'music',
     types: ['track'],
@@ -188,12 +220,15 @@ function manifest() {
       options: [
         { label: 'Fast streaming (MP3)', value: 'fast' },
         { label: 'Live Music Archive (FLAC)', value: 'archive' },
-        { label: 'Both catalogues', value: 'all' }
+        { label: 'Both original catalogues', value: 'all' },
+        { label: 'Monochrome (experimental)', value: 'monochrome' },
+        { label: 'Fast + Monochrome', value: 'mixed' },
+        { label: 'Every source (including Monochrome)', value: 'everything' }
       ]
     }]
   };
 }
-const home = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AshOG7 Open Music</title><style>body{font:16px system-ui;margin:6vh auto;max-width:640px;background:#111a25;color:#eee;padding:24px}main{border:1px solid #33465e;padding:22px;border-radius:16px}button{padding:12px 18px;background:#82dbbc;border:0;border-radius:8px;cursor:pointer}p{line-height:1.65}code{overflow-wrap:anywhere}</style></head><body><main><h1>AshOG7 Open Music</h1><p>Keyless BitChord music source. Audius and Free To Use offer MP3 audio; Live Music Archive offers some FLAC files. No Muzo API or token is required.</p><p><code id="link"></code></p><button onclick="navigator.clipboard.writeText(location.origin)">Copy add-on URL</button><p>Add URL in BitChord → Settings → Sources → Add Add-on. Use Music catalogue settings to select the sources.</p><small>Independent artist and licensed archival catalogues only. Not a replacement for commercial chart music.</small></main><script>document.getElementById("link").textContent=location.origin</script></body></html>';
+const home = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AshOG7 Open Music</title><style>body{font:16px system-ui;margin:6vh auto;max-width:640px;background:#111a25;color:#eee;padding:24px}main{border:1px solid #33465e;padding:22px;border-radius:16px}button{padding:12px 18px;background:#82dbbc;border:0;border-radius:8px;cursor:pointer}p{line-height:1.65}code{overflow-wrap:anywhere}</style></head><body><main><h1>AshOG7 Open Music</h1><p>Keyless BitChord music source. Audius and Free To Use offer MP3 audio; Live Music Archive offers some FLAC files. Optional Monochrome mode uses your existing add-on and may buffer. No Muzo key is required.</p><p><code id="link"></code></p><button onclick="navigator.clipboard.writeText(location.origin)">Copy add-on URL</button><p>Add URL in BitChord → Settings → Sources → Add Add-on. Use Music catalogue settings to select the sources.</p><small>Independent artist and licensed archival catalogues only. Not a replacement for commercial chart music.</small></main><script>document.getElementById("link").textContent=location.origin</script></body></html>';
 export function handler(req, res) {
   return respond(req, res).catch(err => {
     console.error('Request error', err?.message || err);
@@ -210,7 +245,7 @@ async function respond(req, res) {
   }
   const url = new URL(req.url || '/', 'http://localhost');
   if (url.pathname === '/health') {
-    return send(res, 200, { status: 'ok', version: '1.0.0', keyRequired: false });
+    return send(res, 200, { status: 'ok', version: '1.1.0', keyRequired: false });
   }
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -220,14 +255,15 @@ async function respond(req, res) {
   if (url.pathname === '/search') {
     const q = (url.searchParams.get('q') || '').trim().slice(0, QUERY_LIMIT);
     if (!q) return send(res, 400, { error: 'Search query is required' });
-    const source = ['fast', 'archive', 'all'].includes(url.searchParams.get('source')) ?
+    const source = ['fast', 'archive', 'all', 'monochrome', 'mixed', 'everything'].includes(url.searchParams.get('source')) ?
       url.searchParams.get('source') : 'fast';
     const cacheKey = source + ':' + q.toLowerCase();
     const cached = getCached(cacheKey);
     if (cached) return send(res, 200, { tracks: cached }, { 'x-cache': 'HIT' });
     const jobs = [];
-    if (source !== 'archive') jobs.push(fromAudius(q), fromFreeToUse(q));
-    if (source !== 'fast') jobs.push(fromArchive(q));
+    if (['monochrome', 'mixed', 'everything'].includes(source)) jobs.push(fromMonochrome(q));
+    if (['fast', 'all', 'mixed', 'everything'].includes(source)) jobs.push(fromAudius(q), fromFreeToUse(q));
+    if (['archive', 'all', 'everything'].includes(source)) jobs.push(fromArchive(q));
     const outcomes = await Promise.allSettled(jobs);
     for (const outcome of outcomes) {
       if (outcome.status === 'rejected') console.warn('Catalogue search failed:', outcome.reason?.message || 'unknown');
